@@ -231,7 +231,8 @@ function backtest(closes,positions,startIdx,costPerSide=.0015){
  return{ret:eq-1,mdd,trades,curve,final:eq};
 }
 function analyze(p,data){
- const candles=data.candles,closes=candles.map(c=>c.c),price=data.price||closes[closes.length-1];
+ const candles=data.candles,closes=candles.map(c=>c.c);let price=data.price||closes[closes.length-1];
+ if(!(price/closes[closes.length-1]>0.6&&price/closes[closes.length-1]<1.67))price=closes[closes.length-1]; // 현재가가 마지막 종가와 크게 어긋나면 종가로 대체
  const pairs=[[20,10],[60,30],[120,60]];
  const states=pairs.map(([u,d])=>channelStates(closes,u,d));
  const holdAt=i=>states.reduce((s,st)=>s+(st[i]?1:0),0)/3;

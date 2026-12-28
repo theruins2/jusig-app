@@ -33,7 +33,8 @@ async function yahooChart(sym, range, interval) {
   return {
     source: 'Yahoo Finance 공개 시세', symbol: sym, currency: m.currency || 'USD',
     price: m.regularMarketPrice ?? candles[candles.length - 1].c,
-    prevClose: m.chartPreviousClose ?? m.previousClose ?? null,
+    // chartPreviousClose는 조회 구간 시작 직전 종가라 전일 종가가 아니다. 일봉이면 직전 봉 종가를 쓴다.
+    prevClose: interval === '1d' && candles.length > 1 ? candles[candles.length - 2].c : (m.previousClose ?? null),
     marketTime: (m.regularMarketTime || 0) * 1000 || candles[candles.length - 1].t,
     exchange: m.exchangeName || '', instrumentType: m.instrumentType || '',
     fiftyTwoWeekHigh: m.fiftyTwoWeekHigh ?? null, fiftyTwoWeekLow: m.fiftyTwoWeekLow ?? null,
@@ -78,7 +79,7 @@ async function upbitCandles(market, interval) {
   const seen = new Set();
   const candles = all.slice().reverse()
     .filter(c => c && c.trade_price > 0 && !seen.has(c.candle_date_time_kst) && seen.add(c.candle_date_time_kst))
-    .map(c => ({ t: Date.parse(c.candle_date_time_kst), o: c.opening_price, h: c.high_price, l: c.low_price, c: c.trade_price, v: c.candle_acc_trade_volume || 0, tv: c.candle_acc_trade_price || 0 }));
+    .map(c => ({ t: Date.parse(c.candle_date_time_kst + '+09:00'), o: c.opening_price, h: c.high_price, l: c.low_price, c: c.trade_price, v: c.candle_acc_trade_volume || 0, tv: c.candle_acc_trade_price || 0 }));
   if (candles.length >= 10) return candles;
   throw lastErr || new Error('upbit fail');
 }
@@ -106,7 +107,7 @@ async function cryptoQuote(symbol, interval) {
     if (r.ok) {
       const tr = await r.json();
       const t0 = Array.isArray(tr) ? tr[0] : null;
-      if (t0 && t0.trade_price > 0) { price = t0.trade_price; marketTime = t0.timestamp || marketTime; prevClose = t0.prev_closing_price || prevClose; }
+      if (t0 && t0.trade_price > 0 && t0.trade_price / price > 0.5 && t0.trade_price / price < 2) { price = t0.trade_price; marketTime = t0.timestamp || marketTime; prevClose = t0.prev_closing_price || prevClose; }
     }
   } catch (e) { /* 종가 대체 유지 */ }
   return json({ source: 'Upbit 공개 시세', symbol, currency: 'KRW', price, prevClose, marketTime, exchange: 'Upbit', candles });
