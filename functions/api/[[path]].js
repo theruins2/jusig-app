@@ -4,6 +4,7 @@
 // - /api/news?q=    뉴스 제목·시각 (Yahoo 검색 뉴스)
 // - /api/macro      시장 환경 지표 묶음
 // - /api/fng        암호화폐 공포·탐욕 (alternative.me)
+// - /api/profile?symbol=&type= 기업정보 (Yahoo·네이버·CoinGecko 공개 데이터)
 // - /api/test       제공자 연결 테스트
 const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', Accept: 'application/json' };
 function json(obj, status = 200, maxAge = 60) {
@@ -233,6 +234,131 @@ async function fng() {
     return json({ items, source: 'alternative.me 암호화폐 공포·탐욕 지수' }, 200, 1800);
   } catch (e) { return json({ items: [], error: '조회 실패' }, 502); }
 }
+// ===== 기업정보 프로파일 (/api/profile) =====
+// 공개 데이터만: Yahoo quoteSummary(사업요약·업종·재무), 네이버 금융(한국주식 지표), CoinGecko(코인)
+let _yahooCrumb = null;
+async function yahooCrumb() {
+  if (_yahooCrumb && Date.now() - _yahooCrumb.at < 30 * 60 * 1000) return _yahooCrumb;
+  const r0 = await fetch('https://fc.yahoo.com', { headers: UA, redirect: 'manual' });
+  const cookie = (r0.headers.getSetCookie ? r0.headers.getSetCookie() : [r0.headers.get('set-cookie') || '']).map(c => c.split(';')[0]).filter(Boolean).join('; ');
+  const r = await fetch('https://query2.finance.yahoo.com/v1/test/getcrumb', { headers: { 'User-Agent': UA['User-Agent'], Cookie: cookie } });
+  if (!r.ok) throw new Error('crumb ' + r.status);
+  const crumb = (await r.text()).trim();
+  if (!crumb || crumb.length > 40) throw new Error('crumb bad');
+  _yahooCrumb = { crumb, cookie, at: Date.now() };
+  return _yahooCrumb;
+}
+const raw = v => { const x = (v && typeof v === 'object' && 'raw' in v) ? v.raw : v; return (typeof x === 'number' && x !== 0) ? x : null; };
+async function yahooProfile(sym) {
+  const { crumb, cookie } = await yahooCrumb();
+  const modules = 'assetProfile,price,summaryDetail,defaultKeyStatistics,financialData,incomeStatementHistory';
+  const r = await fetch('https://query2.finance.yahoo.com/v10/finance/quoteSummary/' + encodeURIComponent(sym) +
+    '?modules=' + modules + '&crumb=' + encodeURIComponent(crumb), { headers: { ...UA, Cookie: cookie } });
+  if (!r.ok) { _yahooCrumb = null; throw new Error('quoteSummary ' + r.status); }
+  const d = await r.json();
+  const res = d && d.quoteSummary && d.quoteSummary.result && d.quoteSummary.result[0];
+  if (!res) throw new Error('quoteSummary empty');
+  const ap = res.assetProfile || {}, pr = res.price || {}, sd = res.summaryDetail || {},
+        ks = res.defaultKeyStatistics || {}, fd = res.financialData || {};
+  const inc = ((res.incomeStatementHistory || {}).incomeStatementHistory || [])[0] || {};
+  return {
+    name: pr.longName || pr.shortName || null,
+    summary: ap.longBusinessSummary || null,
+    sector: ap.sector || null, industry: ap.industry || null,
+    country: ap.country || null, city: ap.city || null,
+    website: ap.website || null, employees: ap.fullTimeEmployees ?? null,
+    exchange: pr.exchangeName || null, currency: pr.currency || null,
+    marketCap: raw(pr.marketCap) ?? raw(sd.marketCap),
+    sharesOutstanding: raw(ks.sharesOutstanding),
+    per: raw(sd.trailingPE), forwardPer: raw(sd.forwardPE),
+    pbr: raw(ks.priceToBook), eps: raw(ks.trailingEps),
+    dividendYield: raw(sd.dividendYield), beta: raw(sd.beta) ?? raw(ks.beta),
+    fiftyTwoWeekHigh: raw(sd.fiftyTwoWeekHigh), fiftyTwoWeekLow: raw(sd.fiftyTwoWeekLow),
+    revenue: raw(inc.totalRevenue) ?? raw(fd.totalRevenue),
+    operatingIncome: raw(inc.operatingIncome) ?? raw(inc.ebit),
+    netIncome: raw(inc.netIncome),
+    financialDate: raw(inc.endDate) ? raw(inc.endDate) * 1000 : null
+  };
+}
+async function naverProfile(code) {
+  const r = await fetch('https://m.stock.naver.com/api/stock/' + encodeURIComponent(code) + '/integration', { headers: UA });
+  if (!r.ok) throw new Error('naver ' + r.status);
+  const d = await r.json();
+  const infos = {};
+  for (const i of (d.totalInfos || [])) infos[i.code] = i.value;
+  const num = s => { const v = parseFloat(String(s || '').replace(/[^0-9.\-]/g, '')); return isFinite(v) ? v : null; };
+  return {
+    name: d.stockName || null,
+    marketCapText: infos.marketValue || null,
+    per: num(infos.per), forwardPer: num(infos.cnsPer),
+    pbr: num(infos.pbr), eps: num(infos.eps),
+    dividendYield: infos.dividendYieldRatio ? num(infos.dividendYieldRatio) / 100 : null,
+    fiftyTwoWeekHigh: num(infos.highPriceOf52Weeks),
+    fiftyTwoWeekLow: num(infos.lowPriceOf52Weeks),
+    foreignRate: infos.foreignRate || null
+  };
+}
+async function cryptoProfile(base) {
+  const s = await fetch('https://api.coingecko.com/api/v3/search?query=' + encodeURIComponent(base), { headers: UA });
+  if (!s.ok) throw new Error('coingecko search ' + s.status);
+  const sd = await s.json();
+  const coin = (sd.coins || []).find(c => (c.symbol || '').toUpperCase() === base) || (sd.coins || [])[0];
+  if (!coin) throw new Error('coingecko empty');
+  const r = await fetch('https://api.coingecko.com/api/v3/coins/' + encodeURIComponent(coin.id) +
+    '?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false', { headers: UA });
+  if (!r.ok) throw new Error('coingecko ' + r.status);
+  const d = await r.json();
+  const md = d.market_data || {};
+  const desc = ((d.description || {}).en || '').replace(/<[^>]+>/g, '').trim();
+  return {
+    name: d.name || null,
+    summary: desc ? desc.split('. ').slice(0, 2).join('. ') + '.' : null,
+    sector: (d.categories || []).slice(0, 3).join(' · ') || null,
+    website: ((d.links || {}).homepage || []).find(x => x) || null,
+    marketCap: (md.market_cap || {}).krw ?? null, currency: 'KRW',
+    circulatingSupply: md.circulating_supply ?? null,
+    totalSupply: md.total_supply ?? null, maxSupply: md.max_supply ?? null,
+    rank: d.market_cap_rank ?? null,
+    fiftyTwoWeekHigh: (md.ath || {}).krw ?? null, athDate: md.ath_date ? Date.parse(md.ath_date.krw) : null
+  };
+}
+async function profile(url) {
+  const symbol = (url.searchParams.get('symbol') || '').trim().toUpperCase();
+  const type = url.searchParams.get('type') || 'us';
+  if (!symbol) return json({ error: 'symbol 없음' }, 400);
+  const out = { symbol, type, source: '', fetchedAt: Date.now() };
+  try {
+    if (type === 'crypto') {
+      const base = symbol.includes('-') ? symbol.split('-')[1] : symbol;
+      Object.assign(out, await cryptoProfile(base));
+      out.source = 'CoinGecko 공개 데이터';
+    } else if (type === 'kr') {
+      let y = null, n = null;
+      for (const sym of [symbol + '.KS', symbol + '.KQ']) {
+        try { y = await yahooProfile(sym); break; } catch (e) {}
+      }
+      try { n = await naverProfile(symbol); } catch (e) {}
+      if (!y && !n) throw new Error('profile empty');
+      Object.assign(out, y || {}, n || {});
+      // 네이버에 없는 사업요약·업종·홈페이지는 Yahoo 값 유지
+      if (y) { out.summary = y.summary; out.sector = y.sector; out.industry = y.industry;
+               out.country = y.country; out.city = y.city; out.website = y.website;
+               out.employees = y.employees; out.exchange = y.exchange;
+               out.marketCap = y.marketCap; out.sharesOutstanding = y.sharesOutstanding;
+               out.beta = y.beta; out.revenue = y.revenue;
+               out.operatingIncome = y.operatingIncome; out.netIncome = y.netIncome;
+               out.financialDate = y.financialDate; out.currency = y.currency || 'KRW'; }
+      out.source = '네이버 금융 · Yahoo Finance 공개 데이터';
+    } else {
+      Object.assign(out, await yahooProfile(symbol));
+      out.source = 'Yahoo Finance 공개 데이터';
+    }
+  } catch (e) {
+    return json({ error: '조회 실패', symbol, type }, 502);
+  }
+  return json(out, 200, 3600);
+}
+
 async function test() {
   const checks = [
     { name: 'Upbit', url: 'https://api.upbit.com/v1/ticker?markets=KRW-BTC', scope: '암호화폐 현재가·일봉' },
@@ -261,6 +387,7 @@ export async function onRequest(context) {
       if (u.pathname === '/api/news') return await news(u);
       if (u.pathname === '/api/macro') return await macro();
       if (u.pathname === '/api/fng') return await fng();
+      if (u.pathname === '/api/profile') return await profile(u);
       if (u.pathname === '/api/test') return await test();
     } catch (e) { return json({ error: '조회 실패' }, 502); }
     return env.ASSETS.fetch(request);
